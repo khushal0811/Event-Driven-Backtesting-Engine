@@ -3,9 +3,9 @@
 **A high-performance, deterministic, event-driven backtesting engine designed for quant researchers. It simulates multi-symbol portfolio execution over historical market data with lookahead-free pricing, realistic transaction cost settings, and precise metrics calculations.**
 
 Part of the three-component Strategy Research Platform:
-- [Market Data Pipeline](file:///Users/khushalarora/Documents/Career/Trading-System-Workspace/market-data-pipeline/Backtester-Oriented-Market-Data-Pipeline) — Data ingestion, normalization, event streaming
+- [Market Data Pipeline](https://github.com/khushal0811/Backtester-Oriented-Market-Data-Pipeline) — Data ingestion, normalization, event streaming
 - **Event-Driven Backtesting Engine** — Strategy simulation core (this component)
-- [Strategy Research Terminal](file:///Users/khushalarora/Documents/Career/Trading-System-Workspace/market-data-pipeline/strategy-research-terminal) — REST/WS API layer and Next.js frontend dashboard
+- [Strategy Research Terminal](https://github.com/khushal0811/strategy-research-terminal) — REST/WS API layer and Next.js frontend dashboard
 
 ---
 
