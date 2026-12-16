@@ -1,188 +1,97 @@
 # Event-Driven Backtesting Engine
 
-**A high-performance, deterministic, event-driven backtesting engine designed for quant researchers. It simulates multi-symbol portfolio execution over historical market data with lookahead-free pricing, realistic transaction cost settings, and precise metrics calculations.**
+A small backtesting engine in Python. It replays historical prices one bar at a time as events, so a strategy can only use information that existed at that moment.
 
-Part of the three-component Strategy Research Platform:
-- [Market Data Pipeline](https://github.com/khushal0811/Backtester-Oriented-Market-Data-Pipeline) — Data ingestion, normalization, event streaming
-- **Event-Driven Backtesting Engine** — Strategy simulation core (this component)
-- [Strategy Research Terminal](https://github.com/khushal0811/strategy-research-terminal) — REST/WS API layer and Next.js frontend dashboard
+It is the engine behind the [Strategy Research Platform](https://github.com/khushal0811/strategy-research-platform), and it reads data produced by the [Market Data Pipeline](https://github.com/khushal0811/Backtester-Oriented-Market-Data-Pipeline). It is a learning project, not a production trading system.
 
----
+## How it works
 
-## Engine Architecture
-
-The engine uses a strict event-driven loop where components interact exclusively by passing events through a shared First-In-First-Out (FIFO) queue. This design ensures that each historical bar is processed in isolation, eliminating vector shortcuts and lookahead bias.
-
-```
-Market & Corporate Event Stream
-            │
-            ▼
-       DataHandler
-            │
-            ▼
-       Event Queue  <───────────────────────────┐
-            │                                   │
-      [MarketEvent] ──> Strategy ──> [SignalEvent]
-            │                              │
-            │                              ▼
-            │                         OrderManager
-            │                              │
-            │                              ▼
-            │                         [OrderEvent]
-            │                              │
-            │                              ▼
-            │                       ExecutionEngine
-            │                              │
-            │                              ▼
-      [DividendEvent] ──> Portfolio <── [FillEvent]
-            │
-            ▼
-     Performance Metrics
+```text
+DataHandler -> MarketEvent -> Strategy -> SignalEvent -> OrderManager
+     -> OrderEvent -> ExecutionEngine -> FillEvent -> Portfolio
 ```
 
----
+For each bar, the engine puts the market event on a queue and processes the queue until it is empty. Then it moves to the next bar. That is what keeps everything in time order.
 
-## Key Features
+| Part | Job |
+| --- | --- |
+| `data_handler.py` | Loads Parquet files and yields market and dividend events in timestamp order |
+| `strategy.py` | Strategies turn bars into buy or sell signals |
+| `order_manager.py` | Turns signals into sized orders (fixed shares, percent of equity, or risk per trade) |
+| `execution.py` | Fills orders. With next-bar pricing, an order placed on bar t fills at the open of bar t+1 |
+| `portfolio.py` | Cash, positions, FIFO cost basis, commission, slippage, completed trades, dividends |
+| `metrics.py` | Return, CAGR, Sharpe, Sortino, volatility, drawdown, win rate, profit factor, beta |
+| `engine.py` | The loop that ties these together |
 
-### ⚡ $O(1)$ Incremental Strategy Calculations
-* Key technical indicators (such as the Moving Average Convergence Divergence `MACD` and `Trend Following` moving averages) have been refactored from legacy $O(n^2)$ array-based recalculations to **incremental $O(1)$ state updates**.
-* The strategy object caches mathematical properties (such as previous-bar Exponential Moving Averages) and updates them bar-by-bar, providing a massive speedup on large datasets without altering mathematical correctness.
+## Behavior worth knowing
 
-### 🛡️ Lookahead-Free Execution
-* In standard simulation, orders might be filled at the same bar's close price, introducing potential lookahead bias if a strategy triggers a signal at the close.
-* The engine supports **Next-Bar Pricing** (`next_bar_pricing=True` inside `SimulatedExecutionEngine`). When active, order events generated at the close of bar $t$ are queued and executed at the open price of the subsequent bar $t+1$. Fills never take more cash than the account has: a buy that costs more at the next open is reduced to what is affordable, and a buy that cannot be afforded at all is rejected and reported (an `order_rejected` message, and `rejected_orders` in the metrics) instead of disappearing silently. Fills do not model volume or market impact.
+- **Long only.** No short selling.
+- **Fills never exceed your cash.** An order that costs more at the next open is reduced to what is affordable. If nothing is affordable it is rejected and counted in the results, not silently ignored.
+- **Position cap.** `max_position_pct` (default 20% of equity) stops a sizing rule from putting the whole account in one stock.
+- **Costs.** Commission (flat, per share, or percent) and slippage in basis points are included in the fill price and in trade P&L.
+- **Dividends** are credited as cash to positions held on the ex-date. Prices must therefore not be dividend-adjusted (the pipeline stores them that way).
+- **Round trips.** `total_trades` counts completed buy-then-sell pairs. Positions still open at the end are reported separately, or closed on the last bar with `liquidate_at_end`.
+- **Annualization depends on the interval**, for example 252 bars a year for daily data and 252 x 78 for 5-minute data.
+- **Excess return vs benchmark** is strategy return minus benchmark return. `beta` and `jensens_alpha` are reported separately.
 
-### 💸 Realistic Transaction Cost Profiles
-* **Commission Profiles**: Supports multiple commission calculation rules:
-  * `flat`: A constant charge per trade fill (e.g. $1.00).
-  * `per_share`: A flat fee charged per share traded (e.g. $0.005/share).
-  * `percentage`: A percentage of the total trade value (e.g. 0.001 for 0.1% transaction cost).
-* **Slippage Models**: Simulates transaction slippage by applying a basis point (bps) penalty to the fill price (e.g., executing a BUY at $Price \times (1 + \frac{slippage\_bps}{10000})$).
+## Strategies
 
-### 📝 Complete Round-Trip Trade Tracking
-The Portfolio tracks capital allocations, active positions, dividend distributions, and registers completed round-trip trades. Completed trades are returned as a list of dictionaries with the following schema, suitable for JSON storage in relational databases:
-* `symbol` (str) — Symbol traded.
-* `qty` (float) — Number of units executed.
-* `entry_price` (float) — Weighted entry cost.
-* `exit_price` (float) — Weighted exit cost.
-* `entry_time` (datetime) — UTC timezone-aware entry timestamp.
-* `exit_time` (datetime) — UTC timezone-aware exit timestamp.
-* `pnl` (float) — Absolute dollar profit or loss.
-* `return` (float) — Rate of return for the trade.
-* `direction` (str) — Trade direction: `"long"` or `"short"`.
+Moving average crossover, momentum, mean reversion, RSI, MACD, breakout, Bollinger bands, dual momentum, trend following, and volume-weighted mean reversion. You can also pass your own strategy class as Python code (see the limitation below).
 
----
+## Setup
 
-## Setup & Installation
-
-### 1. Structure Check
-Ensure that the pipeline, engine, and terminal repositories are cloned side-by-side in the same parent directory:
-```
-parent_workspace/
-├── Backtester-Oriented-Market-Data-Pipeline/
-├── Event-Driven-Backtesting-Engine/   <-- This repo
-└── strategy-research-terminal/
-```
-
-### 2. Configure Virtual Environment
-Create and activate a virtual environment:
 ```bash
+git clone https://github.com/khushal0811/Event-Driven-Backtesting-Engine.git
+git clone https://github.com/khushal0811/Backtester-Oriented-Market-Data-Pipeline.git
 cd Event-Driven-Backtesting-Engine
-python -m venv .venv
-source .venv/bin/activate
-```
-
-### 3. Install Dependencies & Editable Submodule
-Install dependencies and install the data pipeline package in editable mode:
-```bash
+python -m venv venv && source venv/bin/activate
 pip install -r requirements.txt
 pip install -e ../Backtester-Oriented-Market-Data-Pipeline
 ```
-Installing the data pipeline as an editable package (`-e`) allows the engine to import the `market_data` module without copying source files.
 
-### 4. Run the Test Suite
-Run the test suite using the virtual environment's pytest:
+Download some data with the pipeline first (see its README), then:
+
 ```bash
-.venv/bin/pytest tests/ -v
-```
-Verify that all **126 tests** pass successfully.
-
----
-
-## Usage Guide
-
-### Command Line Interface
-
-Run a quick test simulation from the terminal:
-```bash
-# Run with default settings (moving average crossover on AAPL)
-python run_backtest.py
-
-# Backtest multiple symbols with a custom strategy configuration
-python run_backtest.py \
-  --symbols AAPL MSFT \
-  --strategy rsi \
-  --cash 250000 \
-  --qty 150
+python run_backtest.py --symbols AAPL MSFT --cash 50000
 ```
 
-### Python API Integration
+The command line runs a moving average crossover (`--short`, `--long`, `--qty`). For anything else, use the Python API.
 
-Import the runner inside your backend or custom notebooks:
 ```python
-from datetime import date
 from engine.config import BacktestConfig, StrategyConfig
 from run_backtest import run_backtest_from_config
 
-# Configure strategy parameters
-strategy_cfg = StrategyConfig(
-    type="macd",
-    parameters={"fast_period": 12, "slow_period": 26, "signal_period": 9}
-)
-
-# Set up complete simulation parameters
 config = BacktestConfig(
     symbols=["AAPL", "MSFT"],
-    strategy=strategy_cfg,
-    start_date=date(2022, 1, 1),
-    end_date=date(2025, 1, 1),
-    initial_capital=100000.0,
-    position_sizing="risk_based",  # "fixed" | "percentage" | "risk_based"
-    position_size=100.0,
-    risk_per_trade=0.02,           # Kelly/ATR percentage size
-    commission_model="percentage", # "flat" | "per_share" | "percentage"
-    commission_value=0.001,        # 0.1% fee
-    slippage_bps=5.0               # 5 basis points slippage
+    strategy=StrategyConfig(type="rsi", parameters={}),
+    start_date="2022-01-01",
+    end_date="2024-12-31",
+    initial_capital=100_000,
+    position_sizing="percentage",   # "fixed" | "percentage" | "risk_based"
+    position_size=10.0,             # 10% of equity per position
+    commission_model="flat",
+    commission_value=1.0,
+    slippage_bps=5.0,
+    benchmark_symbol="SPY",
 )
-
-# Run the simulation
-result = run_backtest_from_config(config)
-
-# Output summary metrics
-print(f"Final Equity    : ${result.final_value:,.2f}")
-print(f"Total Return    : {result.total_return * 100:.2f}%")
-print(f"Sharpe Ratio    : {result.sharpe_ratio:.4f}")
-print(f"Max Drawdown    : {result.max_drawdown * 100:.2f}%")
-print(f"Total Trades    : {result.total_trades}")
-print(f"Dividend Income : ${result.total_dividend_income:,.2f}")
+print(run_backtest_from_config(config))
 ```
 
----
+## Tests
 
-## Performance Metrics Suite
+```bash
+pytest
+```
 
-The engine computes a comprehensive set of statistics on every snapshot, including:
-* **Sharpe Ratio**: Annualized risk-adjusted return (calculated using daily returns vs. a risk-free rate of 0%, scaled by the number of bars per year for the chosen interval, e.g. $\sqrt{252}$ for daily and $\sqrt{252 \times 78}$ for 5-minute bars).
-* **Max Drawdown**: Largest peak-to-trough drop in net asset value.
-* **CAGR**: Compound Annual Growth Rate over the simulation period.
-* **Excess return vs. Benchmark** (`alpha`, also exposed as `excess_return`): strategy return minus benchmark return (defaults to `SPY`). `beta` and `jensens_alpha` come from a regression of daily returns on the benchmark's.
-* **Round trips and open positions**: `total_trades` counts completed round trips only. Positions still open at the end are reported separately (`open_positions`, `unrealized_pnl`), or can be closed at the last bar with `liquidate_at_end`.
-* **Position cap**: `max_position_pct` (default 20% of equity) stops any sizing model from putting the whole account into one stock.
-* **Win Rate**: Percentage of round-trip trades that closed with positive PnL.
-* **Volatility**: Annualized standard deviation of daily portfolio returns.
+The tests that need downloaded market data are skipped when it is missing. `tests/test_correctness.py` uses synthetic data and checks rejected fills, cash limits, cost accounting, next-open fills, and that runs are deterministic.
 
----
+## Limitations
+
+- No volume limits or market impact: fills assume you can always trade at the open.
+- Custom strategy code runs through `exec` with no sandbox. Only use code you trust.
+- Intraday data works but is less tested than daily.
+- Results depend on Yahoo Finance data quality.
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT
