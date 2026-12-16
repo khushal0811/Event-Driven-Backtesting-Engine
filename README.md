@@ -50,7 +50,7 @@ Market & Corporate Event Stream
 
 ### 🛡️ Lookahead-Free Execution
 * In standard simulation, orders might be filled at the same bar's close price, introducing potential lookahead bias if a strategy triggers a signal at the close.
-* The engine supports **Next-Bar Pricing** (`next_bar_pricing=True` inside `SimulatedExecutionEngine`). When active, order events generated at the close of bar $t$ are queued and executed at the open price of the subsequent bar $t+1$.
+* The engine supports **Next-Bar Pricing** (`next_bar_pricing=True` inside `SimulatedExecutionEngine`). When active, order events generated at the close of bar $t$ are queued and executed at the open price of the subsequent bar $t+1$. Fills never take more cash than the account has: a buy that costs more at the next open is reduced to what is affordable, and a buy that cannot be afforded at all is rejected and reported (an `order_rejected` message, and `rejected_orders` in the metrics) instead of disappearing silently. Fills do not model volume or market impact.
 
 ### 💸 Realistic Transaction Cost Profiles
 * **Commission Profiles**: Supports multiple commission calculation rules:
@@ -172,10 +172,12 @@ print(f"Dividend Income : ${result.total_dividend_income:,.2f}")
 ## Performance Metrics Suite
 
 The engine computes a comprehensive set of statistics on every snapshot, including:
-* **Sharpe Ratio**: Annualized risk-adjusted return (calculated using daily returns vs. a risk-free rate of 0%, scaled by $\sqrt{252}$).
+* **Sharpe Ratio**: Annualized risk-adjusted return (calculated using daily returns vs. a risk-free rate of 0%, scaled by the number of bars per year for the chosen interval, e.g. $\sqrt{252}$ for daily and $\sqrt{252 \times 78}$ for 5-minute bars).
 * **Max Drawdown**: Largest peak-to-trough drop in net asset value.
 * **CAGR**: Compound Annual Growth Rate over the simulation period.
-* **Alpha vs. Benchmark**: Excess return relative to the benchmark index (defaults to `SPY`).
+* **Excess return vs. Benchmark** (`alpha`, also exposed as `excess_return`): strategy return minus benchmark return (defaults to `SPY`). `beta` and `jensens_alpha` come from a regression of daily returns on the benchmark's.
+* **Round trips and open positions**: `total_trades` counts completed round trips only. Positions still open at the end are reported separately (`open_positions`, `unrealized_pnl`), or can be closed at the last bar with `liquidate_at_end`.
+* **Position cap**: `max_position_pct` (default 20% of equity) stops any sizing model from putting the whole account into one stock.
 * **Win Rate**: Percentage of round-trip trades that closed with positive PnL.
 * **Volatility**: Annualized standard deviation of daily portfolio returns.
 
