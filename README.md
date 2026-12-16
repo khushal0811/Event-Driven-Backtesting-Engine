@@ -77,13 +77,31 @@ config = BacktestConfig(
 print(run_backtest_from_config(config))
 ```
 
+## Walk-forward validation
+
+Tuning parameters on the same dates you report results for flatters the result. `engine/walkforward.py` checks for that. It cuts the date range into consecutive train and test windows, picks the best parameters on each train window, then runs those parameters unchanged on the test window that follows.
+
+```python
+from engine.walkforward import walk_forward
+
+result = walk_forward(
+    config,                                   # the BacktestConfig whose dates are cut into folds
+    {"short_window": [5, 10], "long_window": [20, 50]},
+    train_days=730, test_days=182,            # calendar days
+    objective="sharpe_ratio",
+)
+print(result.summary())
+```
+
+Read the test-window numbers and the gap between train and test (`objective_degradation`). Each window is a fresh run, so indicators warm up inside it, and the stitched return compounds test windows as if capital carried over.
+
 ## Tests
 
 ```bash
 pytest
 ```
 
-The tests that need downloaded market data are skipped when it is missing. `tests/test_correctness.py` uses synthetic data and checks rejected fills, cash limits, cost accounting, next-open fills, and that runs are deterministic.
+The tests that need downloaded market data are skipped when it is missing. `tests/test_correctness.py` and `tests/test_timing_and_walkforward.py` use synthetic data. They check rejected fills, cash limits, cost accounting, that an order decided on one bar fills at the next bar's open through the whole engine, that every built-in strategy sells, and walk-forward windows.
 
 ## Limitations
 
