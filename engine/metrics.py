@@ -82,7 +82,7 @@ class MetricsResult:
         skipped_symbols  : Requested symbols that had no data.
         traded_notional  : Total dollars bought and sold.
     """
-    # Existing fields — unchanged
+    # Core fields
     total_return:    float
     sharpe_ratio:    Optional[float]
     max_drawdown:    float
@@ -90,7 +90,7 @@ class MetricsResult:
     final_value:     float
     total_snapshots: int
 
-    # New fields
+    # Additional metrics
     cagr:                      Optional[float] = None
     volatility:                Optional[float] = None
     win_rate:                  Optional[float] = None

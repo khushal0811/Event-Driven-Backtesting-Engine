@@ -80,7 +80,7 @@ def run_backtest(
     strategy         = MovingAverageCrossover(short_window=short_window,
                                               long_window=long_window)
     order_manager    = FixedSizeOrderManager(quantity=quantity)
-    execution_engine = SimulatedExecutionEngine()
+    execution_engine = SimulatedExecutionEngine(next_bar_pricing=True)   # fill at the next bar's open, as the API does
     portfolio        = Portfolio(initial_cash=initial_cash)
 
     # -- Print run configuration --
