@@ -3,8 +3,10 @@ execution.py — Execution Engine for the backtesting engine.
 
 Defines:
   - ExecutionEngine          : Abstract base class all execution engines must implement.
-  - SimulatedExecutionEngine : Concrete implementation — fills orders immediately at
-                               the last known market close price (no slippage).
+  - SimulatedExecutionEngine : Concrete implementation. Fills either immediately at
+                               the last close, or (next_bar_pricing=True) at the NEXT
+                               bar's open, which is the earliest price you could really
+                               trade at after seeing a bar close.
 
 Contract:
   - Tracks the latest market price per symbol via update_price().
@@ -60,20 +62,30 @@ class ExecutionEngine(ABC):
 
 class SimulatedExecutionEngine(ExecutionEngine):
     """
-    Fills orders at the last known close price (either immediately or next-bar).
+    Simulated order fills.
 
     Behaviour:
-      - Maintains a per-symbol price register updated by update_price().
-      - If next_bar_pricing is True: orders are queued and filled at the next bar's price.
-      - If next_bar_pricing is False: orders are filled immediately at the last known price.
-      - If no price has been seen for a symbol yet, the order is dropped
-        with a warning (prevents fills at price=0 corrupting the portfolio).
+      - Maintains per-symbol open and close registers updated by update_price().
+      - next_bar_pricing=True: an order placed while processing bar t waits and fills
+        on that symbol's next bar (t+1). A strategy that decides on the close of t
+        cannot trade at the close of t, so this removes lookahead bias.
+      - next_bar_pricing=False: orders fill immediately at the last known close.
+      - If no price has been seen for a symbol yet, the order is dropped with a
+        warning (prevents fills at price=0 corrupting the portfolio).
 
     Args:
-      next_bar_pricing: If True, fills orders at the next bar's price to avoid lookahead bias.
+      next_bar_pricing : Fill at the next bar instead of immediately.
+      fill_at          : Which price of the next bar to use: "open" (default,
+                         realistic) or "close". Falls back to the close when the
+                         data has no open column.
     """
 
-    def __init__(self, next_bar_pricing: bool = False) -> None:
+    def __init__(self, next_bar_pricing: bool = False, fill_at: str = "open") -> None:
+        if fill_at not in ("open", "close"):
+            raise ValueError(f"fill_at must be 'open' or 'close', got {fill_at!r}.")
+        self._fill_at = fill_at
+        # Last known open price per symbol
+        self._opens: Dict[str, float] = {}
         # Last known close price per symbol
         self._prices: Dict[str, float] = {}
         # Last known timestamp per symbol (carried into FillEvent)
@@ -91,6 +103,7 @@ class SimulatedExecutionEngine(ExecutionEngine):
         """Record the latest close price and timestamp for a symbol, and fill pending orders if in next-bar mode."""
         symbol = event.symbol
         self._prices[symbol]     = event.price
+        self._opens[symbol]      = event.open if event.open is not None else event.price
         self._timestamps[symbol] = event.timestamp
 
         # If next-bar pricing is enabled and queue is provided, fill pending orders for this symbol
@@ -98,7 +111,7 @@ class SimulatedExecutionEngine(ExecutionEngine):
             still_pending = []
             for order in self._pending_orders:
                 if order.symbol == symbol:
-                    price = self._get_fill_price(symbol)
+                    price = self._next_bar_price(symbol)
                     if price is None:
                         print(f"[ExecutionEngine] Warning: no market price for '{symbol}' — order dropped.")
                         continue
@@ -143,6 +156,17 @@ class SimulatedExecutionEngine(ExecutionEngine):
         )
 
         queue.put(fill)
+
+    def _next_bar_price(self, symbol: str) -> Optional[float]:
+        """Price at which a waiting order fills when its next bar arrives."""
+        if self._fill_at == "open":
+            return self._opens.get(symbol)
+        return self._get_fill_price(symbol)
+
+    @property
+    def pending_orders(self) -> List[OrderEvent]:
+        """Orders still waiting for their next bar (never filled if data ended)."""
+        return list(self._pending_orders)
 
     # ------------------------------------------------------------------
     # Slippage hook — override in subclasses to add slippage models

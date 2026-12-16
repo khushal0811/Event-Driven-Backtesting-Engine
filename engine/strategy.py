@@ -54,6 +54,21 @@ class Strategy(ABC):
         """Process one MarketEvent and optionally emit SignalEvents."""
         ...
 
+    def on_signal_dropped(self, symbol: str, signal_type: SignalType) -> None:
+        """
+        Called by the engine when a signal did not become a filled position: no free
+        cash, the size rounded to zero, or the order was rejected.
+
+        Strategies remember the last signal they sent per symbol so they only fire
+        on a change. That memory records what the strategy SENT, not what happened,
+        so after a dropped signal it would stay latched and never try again. This
+        clears the memory so the strategy re-evaluates on the next bar. Custom
+        strategies inherit this; override it if you keep state under another name.
+        """
+        last = getattr(self, "_last_signal", None)
+        if isinstance(last, dict) and last.get(symbol) == signal_type:
+            last[symbol] = None
+
 
 # ---------------------------------------------------------------------------
 # Concrete strategy — Moving Average Crossover
@@ -205,14 +220,22 @@ class MomentumStrategy(Strategy):
 class MeanReversionStrategy(Strategy):
     """
     Bollinger Band mean reversion.
-    BUY when price drops below lower band, SELL when price rises above upper band.
+    BUY when price drops below the lower band, SELL when it comes back to the exit
+    level. By default the exit is the rolling mean (the middle band), which is what
+    "reversion to the mean" means: you buy the dip and sell when price has recovered.
+    Exiting only at the upper band (exit_at="upper") holds positions far longer,
+    often for months in a rising market, and produces very few completed trades.
 
     Args:
         window  : Rolling window for mean and std calculation.
         num_std : Number of standard deviations for the bands.
+        exit_at : "mean" (default) or "upper": where to sell.
     """
 
-    def __init__(self, window: int = 20, num_std: float = 2.0) -> None:
+    def __init__(self, window: int = 20, num_std: float = 2.0, exit_at: str = "mean") -> None:
+        if exit_at not in ("mean", "upper"):
+            raise ValueError(f"exit_at must be 'mean' or 'upper', got {exit_at!r}.")
+        self._exit_at   = exit_at
         self._window    = window
         self._num_std   = num_std
         self._prices:   Dict[str, deque] = defaultdict(lambda: deque(maxlen=window))
@@ -233,12 +256,15 @@ class MeanReversionStrategy(Strategy):
         if price < lower and last != SignalType.BUY:
             queue.put(SignalEvent(symbol=symbol, signal_type=SignalType.BUY))
             self._last_signal[symbol] = SignalType.BUY
-        elif price > upper and last != SignalType.SELL:
+        elif price > (mean if self._exit_at == "mean" else upper) and last != SignalType.SELL:
             queue.put(SignalEvent(symbol=symbol, signal_type=SignalType.SELL))
             self._last_signal[symbol] = SignalType.SELL
 
     def __repr__(self) -> str:
-        return f"MeanReversionStrategy(window={self._window}, num_std={self._num_std})"
+        return (
+            f"MeanReversionStrategy(window={self._window}, "
+            f"num_std={self._num_std}, exit_at={self._exit_at!r})"
+        )
 
 
 # ---------------------------------------------------------------------------

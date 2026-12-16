@@ -72,11 +72,14 @@ class MarketEvent(Event):
         symbol    : Ticker symbol, e.g. "AAPL".
         price     : Close price for the bar.
         volume    : Volume for the bar.
+        open      : Open price for the bar (None if the data has no open column).
+                    Orders placed on one bar fill at the NEXT bar's open.
     """
     timestamp: datetime
     symbol:    str
     price:     float
     volume:    float
+    open:      Optional[float] = None
     event_type: EventType = field(default=EventType.MARKET, init=False)
 
 

@@ -104,6 +104,11 @@ class DataHandler:
         """Total number of dividend events in the stream."""
         return len(self._div_df) if not self._div_df.empty else 0
 
+    @property
+    def skipped_symbols(self) -> List[str]:
+        """Requested symbols that were dropped (no file, or no data in range)."""
+        return list(getattr(self, "_skipped_symbols", []))
+
     def stream(self) -> Iterator:
         """
         Yield MarketEvents and DividendEvents in strict timestamp order.
@@ -114,12 +119,15 @@ class DataHandler:
         """
         import heapq
 
+        has_open = "open" in self._df.columns
+
         market_iter = (
             (row.timestamp, 0, MarketEvent(
                 timestamp=row.timestamp.to_pydatetime(),
                 symbol=row.symbol,
                 price=float(row.close),
                 volume=float(row.volume),
+                open=(float(row.open) if has_open else None),
             ))
             for row in self._df.itertuples(index=False)
         )
@@ -161,6 +169,7 @@ class DataHandler:
         If no symbols load successfully, raises ValueError.
         """
         frames: List[pd.DataFrame] = []
+        self._skipped_symbols: List[str] = []
 
         for symbol in self._symbols:
             try:
@@ -177,9 +186,11 @@ class DataHandler:
                 if not df.empty:
                     frames.append(df)
                 else:
+                    self._skipped_symbols.append(symbol)
                     print(f"[DataHandler] Warning: symbol '{symbol}' has no data in range "
                           f"{self._start_date} to {self._end_date} — skipping.")
             except FileNotFoundError:
+                self._skipped_symbols.append(symbol)
                 print(f"[DataHandler] Warning: no Parquet file for '{symbol}' — skipping.")
 
         if not frames:

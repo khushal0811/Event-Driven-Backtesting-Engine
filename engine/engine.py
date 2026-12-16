@@ -25,11 +25,11 @@ from typing import Callable, Dict, Optional
 
 from engine.data_handler   import DataHandler
 from engine.event_queue    import EventQueue
-from engine.events         import EventType, MarketEvent
+from engine.events         import EventType, MarketEvent, OrderSide, SignalType
 from engine.execution      import ExecutionEngine
 from engine.metrics        import MetricsResult, compute_metrics
-from engine.order_manager  import OrderManager
-from engine.portfolio      import Portfolio
+from engine.order_manager  import DROPPED_OUTCOMES, OrderManager
+from engine.portfolio      import FillResult, Portfolio
 from engine.strategy       import Strategy
 
 
@@ -65,6 +65,7 @@ class Engine:
         interval:         str = "1d",
         benchmark_symbol: Optional[str] = None,
         shutdown_event:   Optional[threading.Event] = None,
+        liquidate_at_end: bool = False,
     ) -> None:
         self._data        = data_handler
         self._strategy    = strategy
@@ -78,6 +79,11 @@ class Engine:
         self._interval    = interval
         self._benchmark_symbol = benchmark_symbol
         self._shutdown_event = shutdown_event
+        self._liquidate_at_end = liquidate_at_end
+
+        # Run diagnostics, reported with the metrics so nothing is dropped silently.
+        self._rejected_orders = 0
+        self._dropped_signals = 0
 
     # ------------------------------------------------------------------
     # Public interface
@@ -151,12 +157,20 @@ class Engine:
                     queued_event = self._queue.get()
                     self._route(queued_event)
 
+        # Optional close-out: sell every open position at the last price, so each
+        # buy becomes a completed round trip. Costs and slippage apply as usual.
+        if self._liquidate_at_end and current_timestamp is not None:
+            for result in self._portfolio.liquidate_all(current_timestamp):
+                if result.accepted:
+                    self._emit_trade(result, current_timestamp, reason="end_of_backtest")
+
         # Record the final bar snapshot
         if current_timestamp is not None:
             self._portfolio.record_bar_snapshot(current_timestamp)
 
         # Compute benchmark return if benchmark_symbol is provided
         benchmark_return = None
+        benchmark_closes = None
         if self._benchmark_symbol:
             try:
                 import pandas as pd
@@ -194,6 +208,21 @@ class Engine:
                         if initial_price > 0:
                             price_return = (final_price - initial_price) / initial_price
 
+                            # Benchmark closes aligned to the equity curve, for beta/alpha.
+                            try:
+                                idx = pd.to_datetime(
+                                    [snap.timestamp for snap in self._portfolio.bar_history],
+                                    utc=True,
+                                )
+                                series = pd.Series(
+                                    bench_df["close"].astype(float).values,
+                                    index=pd.DatetimeIndex(bench_df["timestamp"]),
+                                ).sort_index()
+                                series = series[~series.index.duplicated(keep="last")]
+                                benchmark_closes = series.reindex(idx, method="ffill").tolist()
+                            except Exception:
+                                benchmark_closes = None
+
                             # Include dividends in benchmark return for fair alpha comparison.
                             # Without this, alpha is inflated because the strategy return includes
                             # dividends but the benchmark return is price-only (~1.5-2%/yr for SPY).
@@ -218,6 +247,8 @@ class Engine:
             except Exception as e:
                 print(f"[Engine] Warning: Could not compute benchmark return for '{self._benchmark_symbol}': {e}")
 
+        pending_orders = list(getattr(self._execution, "pending_orders", []))
+
         return compute_metrics(
             bar_history      = self._portfolio.bar_history,
             fill_history     = self._portfolio.history,
@@ -227,6 +258,15 @@ class Engine:
             interval         = self._interval,
             benchmark_return = benchmark_return,
             total_commission_paid = self._portfolio.total_commission_paid,
+            benchmark_closes = benchmark_closes,
+            open_positions   = len(self._portfolio.open_positions),
+            unrealized_pnl   = self._portfolio.unrealized_pnl,
+            rejected_orders  = self._rejected_orders,
+            partial_fills    = self._portfolio.partial_fill_count,
+            dropped_signals  = self._dropped_signals,
+            unfilled_orders  = len(pending_orders),
+            skipped_symbols  = list(getattr(self._data, "skipped_symbols", [])),
+            traded_notional  = self._portfolio.traded_notional,
         )
 
     # ------------------------------------------------------------------
@@ -249,22 +289,19 @@ class Engine:
             self._strategy.on_market_event(event, self._queue)
 
         elif t == EventType.SIGNAL:
-            self._orders.on_signal_event(event, self._queue)
+            outcome = self._orders.on_signal_event(event, self._queue)
+            if outcome in DROPPED_OUTCOMES:
+                # No order resulted (no cash, size rounded to zero, ...). Tell the
+                # strategy to forget the signal so it can try again on the next bar,
+                # instead of staying latched on a position that was never opened.
+                self._dropped_signals += 1
+                self._strategy.on_signal_dropped(event.symbol, event.signal_type)
 
         elif t == EventType.ORDER:
             self._execution.on_order_event(event, self._queue)
 
         elif t == EventType.FILL:
-            self._portfolio.on_fill_event(event)
-            # Emit trade event to frontend
-            self._emit({
-                "type":       "trade",
-                "symbol":     event.symbol,
-                "side":       event.side.value,
-                "quantity":   event.quantity,
-                "fill_price": round(event.fill_price, 4),
-                "timestamp":  event.timestamp.isoformat(),
-            })
+            self._handle_fill(event)
 
         elif t == EventType.DIVIDEND:
             self._portfolio.on_dividend_event(event)
@@ -275,6 +312,50 @@ class Engine:
                 "dividend_per_share":  event.dividend_per_share,
                 "timestamp":           event.timestamp.isoformat(),
             })
+
+    def _handle_fill(self, event) -> None:
+        """
+        Apply a fill and report what really happened.
+
+        Only fills the portfolio accepted are reported as trades, and with the
+        quantity and price that were actually applied (after partial fills,
+        slippage and commission). A rejected fill is reported as such, the order
+        manager is told so it stops tracking the order, and the strategy is told to
+        re-evaluate instead of staying latched on a position it never got.
+        """
+        result = self._portfolio.on_fill_event(event)
+        self._orders.on_order_resolved(event.symbol, event.side, result.accepted)
+
+        if result.accepted:
+            self._emit_trade(result, event.timestamp)
+            return
+
+        self._rejected_orders += 1
+        signal = SignalType.BUY if event.side == OrderSide.BUY else SignalType.SELL
+        self._strategy.on_signal_dropped(event.symbol, signal)
+        self._emit({
+            "type":      "order_rejected",
+            "symbol":    event.symbol,
+            "side":      event.side.value,
+            "quantity":  event.quantity,
+            "reason":    result.reason,
+            "timestamp": event.timestamp.isoformat(),
+        })
+
+    def _emit_trade(self, result: FillResult, timestamp, reason: Optional[str] = None) -> None:
+        message = {
+            "type":       "trade",
+            "symbol":     result.symbol,
+            "side":       result.side.value,
+            "quantity":   result.quantity,
+            "fill_price": round(result.price, 4),
+            "timestamp":  timestamp.isoformat(),
+            "commission": round(result.commission, 4),
+            "partial":    result.partial,
+        }
+        if reason:
+            message["reason"] = reason
+        self._emit(message)
 
     # ------------------------------------------------------------------
     # Helpers

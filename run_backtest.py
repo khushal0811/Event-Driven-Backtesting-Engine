@@ -155,7 +155,9 @@ def run_backtest_from_config(
         "parameters": config.strategy.parameters,
         "python_code": config.strategy.python_code,
     })
-    portfolio        = Portfolio(initial_cash=config.initial_capital)
+    # partial_fills: a BUY sized on the signal bar can cost more at the next open;
+    # fill what the account can afford instead of dropping the whole order.
+    portfolio        = Portfolio(initial_cash=config.initial_capital, partial_fills=True)
     portfolio.configure_costs(
         commission_model = config.commission_model,
         commission_value = config.commission_value,
@@ -164,9 +166,14 @@ def run_backtest_from_config(
     # Enable next-bar pricing to prevent lookahead bias in API backtests
     execution_engine = SimulatedExecutionEngine(next_bar_pricing=True)
 
+    # Shared risk controls: per-position cap, and 1% cash headroom for gaps/costs.
+    risk_kwargs = {"max_position_pct": config.max_position_pct, "cash_buffer": 0.01}
+
     # Wire up the correct order manager based on position_sizing config
     if config.position_sizing == "fixed":
-        order_manager = FixedSizeOrderManager(quantity=int(config.position_size), portfolio=portfolio)
+        order_manager = FixedSizeOrderManager(
+            quantity=int(config.position_size), portfolio=portfolio, **risk_kwargs,
+        )
     elif config.position_sizing == "percentage":
         # config.position_size is a user-facing percentage (0–100).
         # PercentageOrderManager.percent_of_equity expects a fraction (0–1].
@@ -174,12 +181,14 @@ def run_backtest_from_config(
         order_manager = PercentageOrderManager(
             percent_of_equity=config.position_size / 100.0,
             portfolio=portfolio,
+            **risk_kwargs,
         )
     else:  # risk_based — default, driven by the slider
         order_manager = RiskBasedOrderManager(
             risk_per_trade=config.risk_per_trade,
             stop_fraction=config.stop_fraction,
             portfolio=portfolio,
+            **risk_kwargs,
         )
 
     engine = Engine(
@@ -192,6 +201,7 @@ def run_backtest_from_config(
         interval=config.interval,
         benchmark_symbol=config.benchmark_symbol,
         shutdown_event=shutdown_event,
+        liquidate_at_end=config.liquidate_at_end,
     )
 
     return engine.run()

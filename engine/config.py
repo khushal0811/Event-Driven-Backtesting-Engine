@@ -58,6 +58,15 @@ class BacktestConfig:
     risk_per_trade:   float = 0.02           # fraction for risk_based, e.g. 0.02 = 2 %
     stop_fraction:    float = 0.02           # ATR fallback stop distance (fraction)
 
+    # Risk controls
+    #   max_position_pct : the most equity any single position may use, in (0, 1].
+    #                      Stops the sizing models from putting 100% of the portfolio
+    #                      into one name (risk 2% / stop 2% would otherwise do exactly that).
+    #   liquidate_at_end : sell every open position at the final bar, so every buy
+    #                      becomes a completed round trip. Off by default.
+    max_position_pct: float = 0.20
+    liquidate_at_end: bool  = False
+
     # Optional
     benchmark_symbol:     Optional[str]   = "SPY"
     include_dividends:    bool            = True
@@ -77,6 +86,8 @@ class BacktestConfig:
             raise ValueError("initial_capital must be positive.")
         if not (0 < self.risk_per_trade <= 0.20):
             raise ValueError("risk_per_trade must be in (0, 0.20].")
+        if not (0 < self.max_position_pct <= 1.0):
+            raise ValueError("max_position_pct must be in (0, 1].")
         valid_sizing = {"fixed", "percentage", "risk_based"}
         if self.position_sizing not in valid_sizing:
             raise ValueError(f"position_sizing must be one of {valid_sizing}.")
