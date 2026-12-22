@@ -36,7 +36,7 @@ For each bar, the engine puts the market event on a queue and processes the queu
 
 ## Strategies
 
-Moving average crossover, momentum, mean reversion, RSI, MACD, breakout, Bollinger bands, dual momentum, trend following, and volume-weighted mean reversion. You can also pass your own strategy class as Python code (see the limitation below).
+Moving average crossover, momentum, mean reversion, RSI, MACD, breakout, Bollinger bands, dual momentum, trend following, and volume-weighted mean reversion.  Strategies are built only from this fixed set, with typed parameters; the engine never runs user-supplied code.
 
 ## Setup
 
@@ -89,9 +89,12 @@ result = walk_forward(
     {"short_window": [5, 10], "long_window": [20, 50]},
     train_days=730, test_days=182,            # calendar days
     objective="sharpe_ratio",
+    embargo_days=0,                           # optional gap between train and test
 )
 print(result.summary())
 ```
+
+Grid names must be constructor arguments of the strategy; combinations the strategy rejects (for example `short_window >= long_window`) are skipped, and grids over `max_combos` (200) are refused before anything runs. `on_progress`, `on_fold` and `shutdown_event` let a caller stream progress and cancel a run. `result.top_combinations(n)` ranks combinations, and `result.warnings` / `unused_tail_days` flag short ranges. The web app exposes all of this as the Optimizer tab.
 
 Read the test-window numbers and the gap between train and test (`objective_degradation`). Each window is a fresh run, so indicators warm up inside it, and the stitched return compounds test windows as if capital carried over.
 
@@ -106,7 +109,6 @@ The tests that need downloaded market data are skipped when it is missing. `test
 ## Limitations
 
 - No volume limits or market impact: fills assume you can always trade at the open.
-- Custom strategy code runs through `exec` with no sandbox. Only use code you trust.
 - Intraday data works but is less tested than daily.
 - Results depend on Yahoo Finance data quality.
 

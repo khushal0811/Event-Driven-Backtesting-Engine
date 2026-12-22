@@ -134,6 +134,8 @@ class TestT99:
             end_date=date(2024, 1, 1),
             position_sizing="risk_based",
             stop_fraction=0.02,
+            # The default 20% per-position cap would clamp both risk levels to the same size.
+            max_position_pct=1.0,
         )
 
         r1 = run_backtest_from_config(

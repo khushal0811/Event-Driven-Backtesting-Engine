@@ -153,7 +153,6 @@ def run_backtest_from_config(
     strategy         = build_strategy({
         "type":       config.strategy.type,
         "parameters": config.strategy.parameters,
-        "python_code": config.strategy.python_code,
     })
     # partial_fills: a BUY sized on the signal bar can cost more at the next open;
     # fill what the account can afford instead of dropping the whole order.

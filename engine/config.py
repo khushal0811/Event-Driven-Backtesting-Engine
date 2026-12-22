@@ -15,7 +15,6 @@ class StrategyConfig:
     """Configuration for a strategy instance."""
     type:        str              # must match STRATEGY_REGISTRY key
     parameters:  Dict = field(default_factory=dict)
-    python_code: Optional[str] = None   # for user-defined Python strategies
 
 
 @dataclass
