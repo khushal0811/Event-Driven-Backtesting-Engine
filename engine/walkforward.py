@@ -470,11 +470,6 @@ def _value(metrics: MetricsResult, objective: str) -> Optional[float]:
     return float(v)
 
 
-def _score(metrics: MetricsResult, objective: str) -> float:
-    v = _value(metrics, objective)
-    return -math.inf if v is None else v
-
-
 def _mean(values: List[Optional[float]]) -> Optional[float]:
     real = [v for v in values if v is not None]
     return sum(real) / len(real) if real else None

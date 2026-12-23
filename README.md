@@ -36,7 +36,7 @@ For each bar, the engine puts the market event on a queue and processes the queu
 
 ## Strategies
 
-Moving average crossover, momentum, mean reversion, RSI, MACD, breakout, Bollinger bands, dual momentum, trend following, and volume-weighted mean reversion.  Strategies are built only from this fixed set, with typed parameters; the engine never runs user-supplied code.
+Moving average crossover, momentum, mean reversion, RSI, MACD, breakout, Bollinger bands, dual momentum, trend following, and volume-weighted mean reversion. Strategies are built only from this fixed set, with typed parameters; the engine never runs user-supplied code.
 
 ## Setup
 
@@ -94,7 +94,7 @@ result = walk_forward(
 print(result.summary())
 ```
 
-Grid names must be constructor arguments of the strategy; combinations the strategy rejects (for example `short_window >= long_window`) are skipped, and grids over `max_combos` (200) are refused before anything runs. `on_progress`, `on_fold` and `shutdown_event` let a caller stream progress and cancel a run. `result.top_combinations(n)` ranks combinations, and `result.warnings` / `unused_tail_days` flag short ranges. The web app exposes all of this as the Optimizer tab.
+Grid names must be constructor arguments of the strategy; combinations the strategy rejects (for example `short_window >= long_window`) are skipped, and grids over `max_combos` (200) are refused before anything runs. `on_progress`, `on_fold` and `shutdown_event` let a caller stream progress and cancel a run. `result.top_combinations(n)` ranks combinations, and `result.warnings` / `unused_tail_days` flag short ranges. The web app exposes all of this as the Optimizer tab. There, instead of train and test days, you give a number of folds and a train-to-test ratio, and the server turns them into windows that tile the date range.
 
 Read the test-window numbers and the gap between train and test (`objective_degradation`). Each window is a fresh run, so indicators warm up inside it, and the stitched return compounds test windows as if capital carried over.
 

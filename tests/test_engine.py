@@ -174,9 +174,9 @@ class TestT84:
         ee = SimulatedExecutionEngine()
         original_update = ee.update_price
 
-        def tracking_update(event):
+        def tracking_update(event, queue=None):
             price_events.append(event)
-            return original_update(event)
+            return original_update(event, queue)
 
         ee.update_price = tracking_update
 

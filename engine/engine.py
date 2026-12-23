@@ -12,7 +12,7 @@ Event routing:
 
 Additionally, on every MarketEvent:
   - ExecutionEngine.update_price()   (keeps fill prices current)
-  - Portfolio.update_market_value()  (keeps holdings value current)
+  - Portfolio.update_last_price()    (keeps holdings value current)
 
 Loop invariant:
   One event is pulled from the DataHandler at a time.
@@ -123,11 +123,9 @@ class Engine:
                 current_timestamp = event.timestamp
                 self._current_timestamp = event.timestamp
                 
-                # Keep price registers current before any routing (pass event queue for next-bar fills)
-                try:
-                    self._execution.update_price(event, self._queue)
-                except TypeError:
-                    self._execution.update_price(event)
+                # Keep price registers current before any routing. The queue is passed so the
+                # execution engine can fill orders that were waiting for this bar.
+                self._execution.update_price(event, self._queue)
                 self._portfolio.update_last_price(event.symbol, event.price)
 
                 # Seed the queue with this bar's MarketEvent
